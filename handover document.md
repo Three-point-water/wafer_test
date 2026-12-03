@@ -2,7 +2,7 @@
 
 更新日期 2026-11-24
 
-项目使用 PyTorch 对 MixedWM38 晶圆图做多标签分类。现已完成数据审计、清洗、分层切分、跨集近重复筛查与图像复核，以及 BaselineCNN 和 WaferDeformableCNN 的训练与测试。工作区已有训练数据和两个模型的最佳检查点，可直接复用。[项目提案](<proposal/Wafer Defect Detection Project Proposal v2.docx>) · [数据集说明](reference/WaferMap/README.md)
+项目使用 PyTorch 对 MixedWM38 晶圆图做多标签分类。现已完成数据审计、清洗、分层切分、跨集近重复筛查与图像复核，以及 BaselineCNN 和 WaferDeformableCNN 的训练与测试。工作区已有训练数据和两个模型的最佳检查点，可直接复用。[数据集说明](reference/WaferMap/README.md)
 
 ## 数据处理与复核
 

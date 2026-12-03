@@ -5,7 +5,8 @@ __pycache__/
 /.venv/
 /venv/
 
-# 本地数据、训练产物和上游参考资料
+# 本地数据、训练产物、参考资料和项目提案
 /data/
 /reference/archive/
 /reference/WaferMap/
+/proposal/
