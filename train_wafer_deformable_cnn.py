@@ -89,7 +89,7 @@ class WaferDeformableCNN(nn.Module):
         return self.classifier(self.pool(self.blocks(images)).flatten(1))
 
 
-def train(args):
+def train(args, *, patience=None, min_delta=0.0):
     def make_optimizer(parameters):
         optimizer = torch.optim.SGD(parameters, lr=args.learning_rate, momentum=args.momentum, nesterov=True)
         # Keras 旧版 decay 是按更新步数衰减学习率。
@@ -103,13 +103,13 @@ def train(args):
         "nesterov": True,
         "lr_decay_per_step": args.lr_decay,
     }
-    run_training(args, WaferDeformableCNN, make_optimizer, config)
+    run_training(args, WaferDeformableCNN, make_optimizer, config, patience=patience, min_delta=min_delta)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def make_parser(description=__doc__, default_checkpoint=DATA_DIR / "wafer_deformable_cnn.pt"):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--tensors", type=Path, default=DATA_DIR / "wafer_tensors.pt", help="预处理后的 Tensor 文件")
-    parser.add_argument("--checkpoint", type=Path, default=DATA_DIR / "wafer_deformable_cnn.pt", help="最佳模型保存路径")
+    parser.add_argument("--checkpoint", type=Path, default=default_checkpoint, help="最佳模型保存路径")
     parser.add_argument("--epochs", type=int, default=80, help="训练轮数，默认 %(default)s")
     parser.add_argument("--batch-size", type=int, default=32, help="批大小，默认 %(default)s")
     parser.add_argument("--learning-rate", type=float, default=1e-4, help="初始学习率，默认 %(default)s")
@@ -117,6 +117,10 @@ def main():
     parser.add_argument("--lr-decay", type=float, default=1e-6, help="逐步逆时间学习率衰减系数，默认 %(default)s")
     parser.add_argument("--seed", type=int, default=10, help="训练随机种子，默认 %(default)s")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto", help="设备，默认优先使用 CUDA")
+    return parser
+
+
+def parse_training_args(parser):
     args = parser.parse_args()
     if args.epochs < 1 or args.batch_size < 1 or not 0 <= args.seed < 2**63:
         parser.error("训练轮数和批大小必须为正整数，种子须在 [0, 2**63) 内。")
@@ -124,6 +128,12 @@ def main():
         parser.error("学习率须为有限正数。")
     if not 0 < args.momentum < 1 or not math.isfinite(args.lr_decay) or args.lr_decay < 0:
         parser.error("动量须在 (0, 1) 内，学习率衰减系数须为有限非负数。")
+    return args
+
+
+def main():
+    parser = make_parser()
+    args = parse_training_args(parser)
     try:
         train(args)
     except (OSError, ValueError, KeyError, RuntimeError) as error:

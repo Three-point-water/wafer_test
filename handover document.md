@@ -25,7 +25,7 @@
 
 ### `others/` 辅助脚本
 
-此目录中的脚本可单独运行，用于分步预处理、清洗后复审及近重复筛查和可视化。
+此目录中的脚本可单独运行，用于分步预处理、清洗后复审、近重复筛查与可视化，以及可变形 CNN 的早停训练。
 
 | 文件 | 用途与输入输出 |
 | --- | --- |
@@ -36,6 +36,7 @@
 | [others/screen_wafer_near_duplicates.py](others/screen_wafer_near_duplicates.py) | 读取清洗数据和切分索引，按差异率、失效区域交并比和平移范围筛查跨集近重复，输出 `data/near_duplicates.json`。 |
 | [others/inspect_cleaned_wafer_npz.py](others/inspect_cleaned_wafer_npz.py) | 打印清洗后数据结构、8 类缺陷和 38 种组合的样本数，通过原始行号核对标签。传入 `--split-indices` 后检查实际切分的跨集重复。 |
 | [others/review_wafer_near_duplicates.py](others/review_wafer_near_duplicates.py) | 读取筛查报告，逐对复算指标并打印原始索引、清洗后索引和变化类型。在 `data/near_duplicate_review/` 生成参考图、对齐图和差异图组成的 PNG。 |
+| [others/train_wafer_deformable_cnn_early_stopping.py](others/train_wafer_deformable_cnn_early_stopping.py) | 用验证宏平均 F1 控制早停。默认最多训练 80 轮，连续 10 轮未超过 `0.0001` 的改善量时提前结束。测试使用最佳验证检查点，默认保存到 `data/wafer_deformable_cnn_early_stopping.pt`。 |
 
 ### WaferMap 上游参考脚本
 

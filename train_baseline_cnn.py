@@ -122,9 +122,11 @@ def save_checkpoint(path, checkpoint):
         temporary.unlink(missing_ok=True)
 
 
-def run_training(args, model_factory, optimizer_factory, extra_config=None):
+def run_training(args, model_factory, optimizer_factory, extra_config=None, *, patience=None, min_delta=0.0):
     if args.tensors.resolve() == args.checkpoint.resolve():
         raise ValueError("检查点路径必须与输入 Tensor 文件不同。")
+    if patience is not None and (patience < 1 or not math.isfinite(min_delta) or min_delta < 0):
+        raise ValueError("--patience 必须为正整数，--min-delta 必须为有限非负数。")
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     torch.manual_seed(args.seed)
     torch.use_deterministic_algorithms(True)
@@ -140,9 +142,13 @@ def run_training(args, model_factory, optimizer_factory, extra_config=None):
     history = []
     best_score = (-1.0, float("-inf"))
     best_epoch, best_state = 0, None
+    reference_f1 = float("-inf")
+    epochs_without_improvement = 0
 
     print(f"设备 = {device}，随机种子 = {args.seed}，训练轮数 = {args.epochs}，批大小 = {args.batch_size}")
     print("样本数 " + "，".join(f"{name} = {len(loader.dataset):,}" for name, loader in loaders.items()), flush=True)
+    if patience is not None:
+        print(f"早停监控验证宏平均 F1，耐心轮数 = {patience}，最小改善量 = {min_delta:g}", flush=True)
     for epoch in range(1, args.epochs + 1):
         loss = train_epoch(model, loaders["train"], criterion, optimizer, device, scheduler)
         val = evaluate(model, loaders["val"], criterion, device)
@@ -153,6 +159,16 @@ def run_training(args, model_factory, optimizer_factory, extra_config=None):
             best_state = {name: value.detach().cpu().clone() for name, value in model.state_dict().items()}
         print(f"第 {epoch:02d} 轮  训练损失 {loss:.4f}  验证损失 {val['loss']:.4f}  "
               f"验证宏平均 F1 {val['macro_f1']:.4f}  验证完全匹配率 {val['exact_match']:.2%}", flush=True)
+        if patience is not None:
+            # 以最近一次达到最小改善要求的 F1 为参考，小幅改善可以累积。
+            if val["macro_f1"] > reference_f1 + min_delta:
+                reference_f1 = val["macro_f1"]
+                epochs_without_improvement = 0
+            else:
+                epochs_without_improvement += 1
+            if epochs_without_improvement >= patience and epoch < args.epochs:
+                print(f"第 {epoch} 轮触发早停，验证宏平均 F1 已连续 {patience} 轮未达到改善要求。", flush=True)
+                break
 
     model.load_state_dict(best_state)
     test = evaluate(model, loaders["test"], criterion, device)
@@ -168,6 +184,14 @@ def run_training(args, model_factory, optimizer_factory, extra_config=None):
             **(extra_config or {}),
         },
     }
+    if patience is not None:
+        checkpoint["early_stopping"] = {
+            "monitor": "val_macro_f1",
+            "patience": patience,
+            "min_delta": min_delta,
+            "epochs_completed": len(history),
+            "stopped_early": len(history) < args.epochs,
+        }
     save_checkpoint(args.checkpoint, checkpoint)
     print(f"\n最佳验证检查点为第 {best_epoch} 轮")
     print(f"测试损失 {test['loss']:.4f}  测试宏平均 F1 {test['macro_f1']:.4f}  "
