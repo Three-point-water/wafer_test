@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+/.idea/
+/.vscode/
+/.venv/
+/venv/
+
+# 本地数据、训练产物和上游参考资料
+/data/
+/reference/archive/
+/reference/WaferMap/
