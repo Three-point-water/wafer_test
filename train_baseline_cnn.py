@@ -213,7 +213,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tensors", type=Path, default=DATA_DIR / "wafer_tensors.pt", help="预处理生成的 Tensor 文件")
     parser.add_argument("--checkpoint", type=Path, default=DATA_DIR / "baseline_cnn.pt", help="保存最佳模型和评估结果的路径")
-    parser.add_argument("--epochs", type=int, default=40, help="训练轮数，默认为 10")
+    parser.add_argument("--epochs", type=int, default=40, help="训练轮数，默认 %(default)s")
     parser.add_argument("--batch-size", type=int, default=128, help="批大小，默认为 128")
     parser.add_argument("--learning-rate", type=float, default=1e-3, help="Adam 学习率，默认为 0.001")
     parser.add_argument("--seed", type=int, default=10, help="训练随机种子，默认为 10")

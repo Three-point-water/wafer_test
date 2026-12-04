@@ -10,7 +10,7 @@
 
 ```powershell
 python preprocess_wafer_dataset.py --seed 10
-python train_baseline_cnn.py --epochs 40 --batch-size 64 --seed 10
+python train_baseline_cnn.py --epochs 40 --batch-size 128 --seed 10
 python train_wafer_deformable_cnn.py --epochs 50 --batch-size 32 --seed 10
 ```
 
