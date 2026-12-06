@@ -7,7 +7,7 @@
 ## 接手速览
 
 - **已有产物**。本地有清洗后的数据、固定切分、近重复筛查报告，以及 BaselineCNN 和 WaferDeformableCNN 的最佳检查点。有 `data/wafer_tensors.pt` 就可以直接训练或复算指标。 [产物字段](#当前数据产物) · [实测结果](#已保存的模型结果)
-- **从哪里运行**。根目录的 `preprocess_wafer_dataset.py` 负责预处理，两个 `train_*.py` 负责训练。`others/` 提供分步处理、数据审计、复核图和早停训练。 [脚本索引](#python-文件说明) · [运行命令](#运行与复现)
+- **从哪里运行**。根目录的 `preprocess_wafer_dataset.py` 负责预处理，`train_wafer_deformable_cnn.py` 负责可变形模型训练。`others/` 提供基线训练、早停入口、分步处理、数据审计和复核图。 [脚本索引](#python-文件说明) · [运行命令](#运行与复现)
 - **实验进度**。两个正式检查点都已用当前测试集复算。早停入口已验证触发和最佳权重恢复，全量早停实验待跑。当前切分保留已发现的跨集近重复候选。 [待完成的实验](#待完成的实验)
 
 ## 数据处理与复核
@@ -23,17 +23,16 @@
 
 ### 根目录脚本
 
-项目根目录包含一键预处理和两个模型训练入口。
+项目根目录包含一键预处理和可变形模型训练入口。
 
 | 文件 | 用途与输入输出 |
 | --- | --- |
 | [preprocess_wafer_dataset.py](preprocess_wafer_dataset.py) | 一键检查、审计和清洗原始数据，再编码 Tensor 并生成 80/10/10 分层切分。近重复筛查和清洗后复审通过辅助脚本单独执行。 |
-| [train_baseline_cnn.py](train_baseline_cnn.py) | 用两层 `Conv2d → BatchNorm → ReLU`、一次最大池化、全局平均池化和线性层实现 BaselineCNN。`make_loaders`、`run_training` 和 `evaluate` 由各训练入口共用。默认输出 `data/baseline_cnn.pt`。 |
-| [train_wafer_deformable_cnn.py](train_wafer_deformable_cnn.py) | 复刻 WaferMap 的五层模型。`resample_channels` 用 PyTorch 逐通道双线性重采样，每个模块再做 `3×3` 卷积、BatchNorm 和 ReLU，输出通道数依次为 `32、64、128、256、128`。入口将现有独热 Tensor 恢复为单通道 `0/1/2` 像素值。默认输出 `data/wafer_deformable_cnn.pt`。 |
+| [train_wafer_deformable_cnn.py](train_wafer_deformable_cnn.py) | 复刻 WaferMap 的五层模型。`resample_channels` 用 PyTorch 逐通道双线性重采样，每个模块再做 `3×3` 卷积、BatchNorm 和 ReLU，输出通道数依次为 `32、64、128、256、128`。入口将现有独热 Tensor 恢复为单通道 `0/1/2` 像素值。`make_loaders`、`run_training` 和 `evaluate` 由各训练入口共用。默认输出 `data/wafer_deformable_cnn.pt`。 |
 
 ### `others/` 辅助脚本
 
-此目录中的脚本可单独运行，用于分步预处理、清洗后复审、近重复筛查与可视化，以及可变形 CNN 的早停训练。
+此目录中的脚本可单独运行，用于分步预处理、清洗后复审、近重复筛查与可视化，以及基线训练和可变形 CNN 的早停训练。
 
 | 文件 | 用途与输入输出 |
 | --- | --- |
@@ -44,6 +43,7 @@
 | [others/screen_wafer_near_duplicates.py](others/screen_wafer_near_duplicates.py) | 读取清洗数据和切分索引，按差异率、失效区域交并比和平移范围筛查跨集近重复，输出 `data/near_duplicates.json`。 |
 | [others/inspect_cleaned_wafer_npz.py](others/inspect_cleaned_wafer_npz.py) | 打印清洗后数据结构、8 类缺陷和 38 种组合的样本数，通过原始行号核对标签。传入 `--split-indices` 后检查实际切分的跨集重复。 |
 | [others/review_wafer_near_duplicates.py](others/review_wafer_near_duplicates.py) | 读取筛查报告，逐对复算指标并打印原始索引、清洗后索引和变化类型。在 `data/near_duplicate_review/` 生成参考图、对齐图和差异图组成的 PNG。 |
+| [others/train_baseline_cnn.py](others/train_baseline_cnn.py) | 用两层 `Conv2d → BatchNorm → ReLU`、一次最大池化、全局平均池化和线性层实现 BaselineCNN，复用共用训练流程。默认输出 `data/baseline_cnn.pt`。 |
 | [others/train_wafer_deformable_cnn_early_stopping.py](others/train_wafer_deformable_cnn_early_stopping.py) | 复用可变形模型及其优化器，向共用训练循环传入 `--patience` 和 `--min-delta`。默认保存到 `data/wafer_deformable_cnn_early_stopping.pt`。 |
 
 ### WaferMap 上游参考脚本
@@ -125,7 +125,7 @@ python others/prepare_wafer_tensors.py --seed 10
 前两条训练命令复现当前检查点配置，另存为带 `_repro` 后缀的文件。第三条用于新的早停实验。使用其他目录的数据时，通过 `--tensors` 指向该次预处理生成的 `wafer_tensors.pt`。
 
 ```powershell
-python train_baseline_cnn.py --epochs 40 --batch-size 128 --learning-rate 0.001 --seed 10 --checkpoint data/baseline_cnn_repro.pt
+python others/train_baseline_cnn.py --epochs 40 --batch-size 128 --learning-rate 0.001 --seed 10 --checkpoint data/baseline_cnn_repro.pt
 python train_wafer_deformable_cnn.py --epochs 50 --batch-size 32 --learning-rate 0.0001 --momentum 0.9 --lr-decay 1e-6 --seed 10 --checkpoint data/wafer_deformable_cnn_repro.pt
 python others/train_wafer_deformable_cnn_early_stopping.py --epochs 80 --patience 10 --min-delta 0.0001
 ```
