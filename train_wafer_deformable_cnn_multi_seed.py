@@ -17,7 +17,7 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader, Subset, TensorDataset
 
 
-DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+DATA_DIR = Path(__file__).resolve().parent / "data"
 SPLITS = ("train", "val", "test")
 DEFECT_NAMES = (
     "中心缺陷", "环形缺陷", "边缘局部缺陷", "边缘环形缺陷",
@@ -74,13 +74,16 @@ class DeformableBlock(nn.Module):
 
 
 class WaferDeformableCNN(nn.Module):
-    """接受单通道 0/1/2 晶圆图或项目的三通道独热 Tensor，输出 8 维 logits。"""
+    """使用单通道 0/1/2 或三通道独热晶圆图，输出 8 维 logits。"""
 
     channels = (1, 32, 64, 128, 256, 128)
     strides = (2, 2, 2, 1, 2)
 
-    def __init__(self):
+    def __init__(self, *, input_channels=1):
         super().__init__()
+        if input_channels not in (1, 3):
+            raise ValueError("input_channels 必须为 1 或 3。")
+        self.channels = (input_channels, *self.channels[1:])
         self.blocks = nn.Sequential(*(
             DeformableBlock(in_channels, out_channels, stride)
             for in_channels, out_channels, stride in zip(self.channels, self.channels[1:], self.strides)
@@ -94,8 +97,10 @@ class WaferDeformableCNN(nn.Module):
         if images.ndim != 4 or images.shape[1] not in (1, 3):
             raise ValueError("输入应为 NCHW 格式的单通道晶圆图或三通道独热编码。")
         images = images.to(dtype=self.classifier.weight.dtype)
-        if images.shape[1] == 3:
+        if self.channels[0] == 1 and images.shape[1] == 3:
             images = images[:, 1:2] + 2 * images[:, 2:3]
+        elif images.shape[1] != self.channels[0]:
+            raise ValueError("三通道模型需要三通道独热编码输入。")
         return self.classifier(self.pool(self.blocks(images)).flatten(1))
 
 
@@ -187,7 +192,7 @@ def print_test_metrics(test, prefix="测试"):
         print(f"  C{column} {name}  召回率 {recall:.2%}  F1 {f1:.4f}  正例 {count:,} 条")
 
 
-def run_training(args, subsets, seed, checkpoint_path, device):
+def run_training(args, subsets, seed, checkpoint_path, device, *, input_channels=1):
     torch.manual_seed(seed)
     generator = torch.Generator().manual_seed(seed)
     loaders = {
@@ -195,7 +200,7 @@ def run_training(args, subsets, seed, checkpoint_path, device):
                          generator=generator if name == "train" else None, pin_memory=device.type == "cuda")
         for name, subset in subsets.items()
     }
-    model = WaferDeformableCNN().to(device)
+    model = WaferDeformableCNN(input_channels=input_channels).to(device)
     criterion = nn.BCEWithLogitsLoss()
     optimizer = torch.optim.SGD(model.parameters(), lr=args.learning_rate, momentum=args.momentum, nesterov=True)
     # Keras 旧版 decay 是按更新步数衰减学习率。
@@ -250,6 +255,7 @@ def run_training(args, subsets, seed, checkpoint_path, device):
             "batch_size": args.batch_size, "learning_rate": args.learning_rate,
             "probability_threshold": 0.5, "device": str(device), "torch_version": str(torch.__version__),
             "model": "WaferDeformableCNN",
+            "input_channels": input_channels,
             "optimizer": "SGD",
             "momentum": args.momentum,
             "nesterov": True,
@@ -283,7 +289,7 @@ def mean_test_metrics(runs):
     }
 
 
-def run_experiment(args):
+def run_experiment(args, *, input_channels=1):
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     torch.use_deterministic_algorithms(True)
     torch.backends.cudnn.benchmark = False
@@ -302,11 +308,12 @@ def run_experiment(args):
     for number, seed in enumerate(args.seeds, start=1):
         print(f"\n开始第 {number}/{len(args.seeds)} 组训练，随机种子 = {seed}", flush=True)
         checkpoint_path = run_dir / f"seed_{seed}.pt"
-        runs.append(run_training(args, subsets, seed, checkpoint_path, device))
+        runs.append(run_training(args, subsets, seed, checkpoint_path, device, input_channels=input_channels))
 
     mean_test = mean_test_metrics(runs)
     summary = {
         "tensors": str(args.tensors.resolve()),
+        "input_channels": input_channels,
         "seeds": list(args.seeds),
         "runs": runs,
         "mean_test": mean_test,
@@ -324,10 +331,15 @@ def run_experiment(args):
     print(f"汇总报告 = {summary_path.resolve()}", flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(
+    *,
+    input_channels=1,
+    description=__doc__,
+    default_output_dir=DATA_DIR / "wafer_deformable_cnn_multi_seed",
+):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--tensors", type=Path, default=DATA_DIR / "wafer_tensors.pt", help="预处理后的 Tensor 文件")
-    parser.add_argument("--output-dir", type=Path, default=DATA_DIR / "wafer_deformable_cnn_multi_seed",
+    parser.add_argument("--output-dir", type=Path, default=default_output_dir,
                         help="实验输出目录，每次运行在其中创建自己的子目录")
     parser.add_argument("--epochs", type=int, default=200, help="每组最大训练轮数，默认 %(default)s")
     parser.add_argument("--batch-size", type=int, default=32, help="批大小，默认 %(default)s")
@@ -352,7 +364,7 @@ def main():
     if args.patience < 1 or not math.isfinite(args.min_delta) or args.min_delta < 0:
         parser.error("--patience 必须为正整数，--min-delta 必须为有限非负数。")
     try:
-        run_experiment(args)
+        run_experiment(args, input_channels=input_channels)
     except (OSError, ValueError, KeyError, RuntimeError) as error:
         parser.exit(1, f"训练失败。{error}\n")
 

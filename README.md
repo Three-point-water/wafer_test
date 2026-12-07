@@ -11,7 +11,7 @@
 ```powershell
 python preprocess_wafer_dataset.py --seed 10
 python others/train_baseline_cnn.py --epochs 40 --batch-size 128 --seed 10
-python train_wafer_deformable_cnn.py --epochs 50 --batch-size 32 --seed 10
+python others/train_wafer_deformable_cnn.py --epochs 50 --batch-size 32 --seed 10
 ```
 
 预处理会在 `data/` 生成清洗后的数据、Tensor 和切分索引。训练完成后会在同一目录保存最佳检查点。

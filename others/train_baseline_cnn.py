@@ -13,7 +13,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from preprocess_wafer_dataset import DEFECT_NAMES
-from train_wafer_deformable_cnn import DATA_DIR, run_training
+from others.train_wafer_deformable_cnn import DATA_DIR, run_training
 
 
 class BaselineCNN(nn.Module):

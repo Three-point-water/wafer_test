@@ -7,7 +7,7 @@
 ## 接手速览
 
 - **已有产物**。本地有清洗后的数据、固定切分、近重复筛查报告，以及 BaselineCNN 和 WaferDeformableCNN 的最佳检查点。有 `data/wafer_tensors.pt` 就可以直接训练或复算指标。 [产物字段](#当前数据产物) · [实测结果](#已保存的模型结果)
-- **从哪里运行**。根目录的 `preprocess_wafer_dataset.py` 负责预处理，`train_wafer_deformable_cnn.py` 负责可变形模型训练。`others/` 提供基线训练、早停入口、分步处理、数据审计和复核图。 [脚本索引](#python-文件说明) · [运行命令](#运行与复现)
+- **从哪里运行**。根目录包含预处理和单通道、三通道独热的三种子训练入口。`others/` 提供单种子训练、基线训练、分步处理、数据审计和复核图。 [脚本索引](#python-文件说明) · [运行命令](#运行与复现)
 - **实验进度**。两个正式检查点都已用当前测试集复算。早停入口已验证触发和最佳权重恢复，全量早停实验待跑。当前切分保留已发现的跨集近重复候选。 [待完成的实验](#待完成的实验)
 
 ## 数据处理与复核
@@ -23,12 +23,13 @@
 
 ### 根目录脚本
 
-项目根目录包含一键预处理和可变形模型训练入口。
+项目根目录包含一键预处理和两种输入编码的三种子训练入口。
 
 | 文件 | 用途与输入输出 |
 | --- | --- |
 | [preprocess_wafer_dataset.py](preprocess_wafer_dataset.py) | 一键检查、审计和清洗原始数据，再编码 Tensor 并生成 80/10/10 分层切分。近重复筛查和清洗后复审通过辅助脚本单独执行。 |
-| [train_wafer_deformable_cnn.py](train_wafer_deformable_cnn.py) | 复刻 WaferMap 的五层模型。`resample_channels` 用 PyTorch 逐通道双线性重采样，每个模块再做 `3×3` 卷积、BatchNorm 和 ReLU，输出通道数依次为 `32、64、128、256、128`。入口将现有独热 Tensor 恢复为单通道 `0/1/2` 像素值。`make_loaders`、`run_training` 和 `evaluate` 由各训练入口共用。默认输出 `data/wafer_deformable_cnn.pt`。 |
+| [train_wafer_deformable_cnn_multi_seed.py](train_wafer_deformable_cnn_multi_seed.py) | 将独热 Tensor 恢复为单通道 `0/1/2` 像素值，在固定切分上用三个种子训练并汇总测试指标。 |
+| [train_wafer_deformable_cnn_multi_seed_one_hot.py](train_wafer_deformable_cnn_multi_seed_one_hot.py) | 将三通道独热 Tensor 直接送入首层，复用单通道入口的训练与评估流程。 |
 
 ### `others/` 辅助脚本
 
@@ -44,6 +45,7 @@
 | [others/inspect_cleaned_wafer_npz.py](others/inspect_cleaned_wafer_npz.py) | 打印清洗后数据结构、8 类缺陷和 38 种组合的样本数，通过原始行号核对标签。传入 `--split-indices` 后检查实际切分的跨集重复。 |
 | [others/review_wafer_near_duplicates.py](others/review_wafer_near_duplicates.py) | 读取筛查报告，逐对复算指标并打印原始索引、清洗后索引和变化类型。在 `data/near_duplicate_review/` 生成参考图、对齐图和差异图组成的 PNG。 |
 | [others/train_baseline_cnn.py](others/train_baseline_cnn.py) | 用两层 `Conv2d → BatchNorm → ReLU`、一次最大池化、全局平均池化和线性层实现 BaselineCNN，复用共用训练流程。默认输出 `data/baseline_cnn.pt`。 |
+| [others/train_wafer_deformable_cnn.py](others/train_wafer_deformable_cnn.py) | 单种子训练入口，复刻 WaferMap 的五层模型。每个块先做逐通道双线性重采样，再做 `3×3` 卷积、BatchNorm 和 ReLU。该脚本提供基线和单种子辅助入口共用的训练函数，默认输出 `data/wafer_deformable_cnn.pt`。 |
 | [others/train_wafer_deformable_cnn_early_stopping.py](others/train_wafer_deformable_cnn_early_stopping.py) | 复用可变形模型及其优化器，向共用训练循环传入 `--patience` 和 `--min-delta`。默认保存到 `data/wafer_deformable_cnn_early_stopping.pt`。 |
 
 ### WaferMap 上游参考脚本
@@ -126,8 +128,15 @@ python others/prepare_wafer_tensors.py --seed 10
 
 ```powershell
 python others/train_baseline_cnn.py --epochs 40 --batch-size 128 --learning-rate 0.001 --seed 10 --checkpoint data/baseline_cnn_repro.pt
-python train_wafer_deformable_cnn.py --epochs 50 --batch-size 32 --learning-rate 0.0001 --momentum 0.9 --lr-decay 1e-6 --seed 10 --checkpoint data/wafer_deformable_cnn_repro.pt
+python others/train_wafer_deformable_cnn.py --epochs 50 --batch-size 32 --learning-rate 0.0001 --momentum 0.9 --lr-decay 1e-6 --seed 10 --checkpoint data/wafer_deformable_cnn_repro.pt
 python others/train_wafer_deformable_cnn_early_stopping.py --epochs 80 --patience 10 --min-delta 0.0001
+```
+
+用相同的种子和固定切分运行单通道与三通道独热对照。
+
+```powershell
+python train_wafer_deformable_cnn_multi_seed.py --seeds 10 20 30
+python train_wafer_deformable_cnn_multi_seed_one_hot.py --seeds 10 20 30
 ```
 
 ## 本次核对记录
@@ -138,5 +147,5 @@ python others/train_wafer_deformable_cnn_early_stopping.py --epochs 80 --patienc
 
 - 核对 6 对近重复候选的来源记录。确认有关联后按组分配到同一个子集，重新分层和审计，再在新切分上评估。现有原始索引可用于定位记录。
 - 在固定切分上运行完整早停实验，记录实际训练轮数、最佳轮次和测试指标。当前早停证据来自小样本训练，两个正式检查点来自固定轮数入口。
-- 实现提案中的 `torchvision.ops.DeformConv2d` 路径，并用统一骨干和训练配置对照单通道原始编码与三通道独热编码。当前可变形模型的三通道入口会先恢复为单通道。
+- 实现提案中的 `torchvision.ops.DeformConv2d` 路径，并用统一骨干和训练配置对照单通道原始编码与三通道独热编码。根目录的两个三种子入口使用 WaferMap 的逐通道重采样，已支持两种编码。
 - 使用至少三个配对种子报告均值与标准差，补齐按缺陷数量分组的完全匹配率、正常晶圆误报率、独立推理脚本和最终报告。

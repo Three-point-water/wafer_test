@@ -7,6 +7,7 @@ layers_train.py 和 deform_conv.py。
 import argparse
 import math
 import os
+import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -15,10 +16,13 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Subset, TensorDataset
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from preprocess_wafer_dataset import DEFECT_NAMES
 
 
-DATA_DIR = Path(__file__).resolve().parent / "data"
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 SPLITS = ("train", "val", "test")
 
 

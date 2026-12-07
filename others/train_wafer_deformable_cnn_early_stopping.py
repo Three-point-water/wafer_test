@@ -7,7 +7,7 @@ import sys
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from train_wafer_deformable_cnn import DATA_DIR, make_parser, parse_training_args, train
+from others.train_wafer_deformable_cnn import DATA_DIR, make_parser, parse_training_args, train
 
 
 def main():
