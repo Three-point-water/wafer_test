@@ -1,27 +1,44 @@
 # MixedWM38 晶圆缺陷识别
 
-本项目使用 PyTorch 对 `52×52` 晶圆图进行多标签分类。模型输出对应 C2–C9 的 8 个缺陷分数。代码包括数据检查、去重、分层切分，以及 BaselineCNN 和 WaferDeformableCNN 的训练与评估。
+本项目使用 PyTorch 对 `52×52` 晶圆图做多标签分类，预测 C2 到 C9 的 8 类基本缺陷。每张图可以同时含有多类缺陷，8 个标签全为零表示正常晶圆。
+
+## 研究问题与进度
+
+| 新版提案 | 当前状态 |
+| --- | --- |
+| **RQ1 输入编码**。比较单通道 `0/1/2` 原始编码与三通道独热编码。 | 两种三种子训练入口已就绪，共用数据切分和训练流程。全量对照结果待产出。 |
+| **RQ2 缺陷共存**。按每张图的真实缺陷类型数分组，报告各类召回率和正例数，并统计正常晶圆误报。 | 当前评估输出整个测试集的逐类召回率和正例数。分组统计和正常图误报评估待实现。 |
+| **RQ3 低标注学习**。在 `5%`、`10%`、`25%` 标注比例下对比从头训练和自监督预训练后微调。 | 有效晶粒掩码预训练、低标注子集及同一单通道 DCN 的全标注参考实验待完成。 |
+
+当前原型使用 WaferMap 的逐通道双线性重采样加普通卷积。提案中的 `torchvision.ops.DeformConv2d` 路径待实现。清洗后有 **36,890** 张晶圆图，固定的训练、验证、测试集分别有 **29,512 / 3,689 / 3,689** 张。当前切分保留 **6 对跨集近重复候选**，归组后重切分仍待完成。 [本地新版提案](<proposal/Project Proposal.pdf>) · [交接文档](<handover document.md>)
 
 ## 准备数据
 
-从 MixedWM38 数据源下载并解压 `Wafer_Map_Datasets.npz`，将其放到 `reference/archive/Wafer_Map_Datasets.npz`。`.npz` 中应包含 `arr_0` 晶圆图和 `arr_1` 标签。 [数据源与字段说明](https://github.com/Junliangwangdhu/WaferMap)
-
-在装有 NumPy 和 PyTorch 的 Python 环境中，从项目根目录运行以下命令。近重复筛查使用 NumPy 2.0 或更高版本，PNG 复核图还需要 Pillow 和中文字体。
+将 MixedWM38 的 `Wafer_Map_Datasets.npz` 解压至 `reference/archive/Wafer_Map_Datasets.npz`。原始文件包含 `arr_0` 晶圆图和 `arr_1` 标签。从项目根目录在装有 NumPy 和 PyTorch 的 Python 环境运行预处理。已有 `data/wafer_tensors.pt` 时可直接训练。 [数据来源](https://github.com/Junliangwangdhu/WaferMap)
 
 ```powershell
 python preprocess_wafer_dataset.py --seed 10
-python others/train_baseline_cnn.py --epochs 40 --batch-size 128 --seed 10
-python others/train_wafer_deformable_cnn.py --epochs 50 --batch-size 32 --seed 10
 ```
 
-预处理会在 `data/` 生成清洗后的数据、Tensor 和切分索引。训练完成后会在同一目录保存最佳检查点。
+预处理生成清洗后的 NPZ、训练 Tensor 和切分索引。两个训练入口都读取 Tensor 中的同一份切分。单通道入口将独热数据还原为 `0/1/2`，三通道入口直接使用空白、通过、失效三个通道。
 
-## 审计与实验记录
+## 运行三种子编码对照
+
+```powershell
+python train_wafer_deformable_cnn_multi_seed.py --seeds 10 20 30
+python train_wafer_deformable_cnn_multi_seed_one_hot.py --seeds 10 20 30
+```
+
+两个入口默认每组最多 **200 轮**，批大小 **32**，初始学习率 **0.0003**，使用验证集宏平均 F1 早停。连续未改善轮数上限默认为 `10`，最小改善量为 `0.0001`。`--device auto` 优先使用 CUDA，也可指定 `--device cpu`。
+
+每次运行在各自的默认输出目录 `data/wafer_deformable_cnn_multi_seed/` 或 `data/wafer_deformable_cnn_multi_seed_one_hot/` 下新建 `run_*` 子目录，保存逐种子检查点和 `summary.json`。汇总格式包含逐种子结果及测试指标均值，提案要求的跨种子标准差待补齐。
+
+## 复核数据
 
 ```powershell
 python others/inspect_cleaned_wafer_npz.py --split-indices data/splits.npz
 python others/screen_wafer_near_duplicates.py
-python others/review_wafer_near_duplicates.py
+python others/review_wafer_near_duplicates.py --dataset data/Wafer_Map_Datasets_cleaned.npz
 ```
 
-交接文档列出了各脚本的输入输出和已保存的实验结果。文档中的 `data/` 链接对应本地生成的产物，`reference/` 链接对应下载的数据说明及上游参考代码。 [项目交接文档](<handover document.md>)
+近重复筛查需要 NumPy 2.0 或更高版本。复核图使用 Pillow，默认字体为微软雅黑，可通过 `--font` 指定本机中文字体。`data/`、`reference/` 下的数据与上游参考资料以及 `proposal/` 来自本地工作区。单种子入口、历史检查点和复现命令见交接文档。 [项目交接文档](<handover document.md>)
