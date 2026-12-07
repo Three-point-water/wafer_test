@@ -214,7 +214,8 @@ def run_training(args, subsets, seed, checkpoint_path, device, *, input_channels
     print(f"设备 = {device}，随机种子 = {seed}，训练轮数 = {args.epochs}，批大小 = {args.batch_size}")
     print("样本数 " + "，".join(f"{name} = {len(loader.dataset):,}" for name, loader in loaders.items()), flush=True)
     print(f"学习率 = {optimizer.param_groups[0]['lr']}", flush=True)
-    print(f"早停监控验证宏平均 F1，耐心轮数 = {args.patience}，最小改善量 = {args.min_delta:g}", flush=True)
+    print(f"早停监控验证宏平均 F1，连续未改善轮数上限 = {args.patience}，"
+          f"最小改善量 = {args.min_delta:g}", flush=True)
     for epoch in range(1, args.epochs + 1):
         loss = train_epoch(model, loaders["train"], criterion, optimizer, device, scheduler)
         val = evaluate(model, loaders["val"], criterion, device)
