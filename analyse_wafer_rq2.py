@@ -15,6 +15,7 @@ from train_wafer_deformable_cnn_multi_seed import DATA_DIR, DEFECT_NAMES, WaferD
 
 TRAIN_RUNS = DATA_DIR / "wafer_deformable_cnn_multi_seed"
 ANALYSE_DIR = Path(__file__).resolve().parent / "analyse"
+ENCODING_DIRS = {1: "single_channel", 3: "three_channel_one_hot"}
 
 
 def locate_run(run_dir):
@@ -131,6 +132,124 @@ def markdown_table(header, rows):
     return "\n".join("| " + " | ".join(map(str, row)) + " |" for row in (header, separator, *rows))
 
 
+def recall_tables(groups):
+    if not groups:
+        return ["测试集中没有带缺陷的晶圆。"]
+
+    counts = [group["true_defect_count"] for group in groups]
+    classes = list(zip(*(group["defects"] for group in groups), strict=True))
+    header = ["缺陷", *(f"K = {count}" for count in counts)]
+    rows = []
+    for defects in classes:
+        label = f"{defects[0]['defect']} {defects[0]['name']}"
+        cells = [
+            f"{format_rate(item['mean'])} ± {format_std(item['sample_std'])} pp (n={item['support']:,})"
+            if item["support"] else "N/A (n=0)"
+            for item in defects
+        ]
+        rows.append([label, *cells])
+    sections = [
+        "K 是一张晶圆上真实存在的缺陷类型数。每格显示三种子召回率均值、"
+        "样本标准差（pp，百分点）和正例数 n。",
+        markdown_table(header, rows),
+    ]
+    if counts[0] == 1 and len(counts) > 1:
+        changes = []
+        for defects, row in zip(classes, rows, strict=True):
+            baseline = defects[0]["mean"]
+            deltas = [
+                f"{100 * (item['mean'] - baseline):+.2f}" if item["mean"] is not None and baseline is not None else "N/A"
+                for item in defects[1:]
+            ]
+            changes.append([row[0], *deltas])
+        sections.extend((
+            "### 相对单缺陷组的召回率变化",
+            "同一缺陷在各混合组的均值减去单缺陷组的均值，单位为百分点。"
+            "各组的缺陷组合和样本分布可能不同，表中差值描述这份测试集上的变化。",
+            markdown_table([header[0], *header[2:]], changes),
+        ))
+    return sections
+
+
+def save_figures(summary, directory):
+    groups = summary["groups"]
+    if not groups:
+        return {}
+    try:
+        from matplotlib import colormaps
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.figure import Figure
+        import numpy as np
+    except ImportError:
+        print("Matplotlib 绘图组件不可用，本次保存表格报告和 JSON。", flush=True)
+        return {}
+
+    counts = [group["true_defect_count"] for group in groups]
+    classes = list(zip(*(group["defects"] for group in groups), strict=True))
+    means = np.array([[100 * item["mean"] if item["mean"] is not None else np.nan for item in row]
+                      for row in classes])
+    deviations = np.array([[100 * item["sample_std"] if item["sample_std"] is not None else np.nan for item in row]
+                           for row in classes])
+    encoding = "Single-channel" if summary["input_channels"] == 1 else "Three-channel one-hot"
+
+    # 各类别共用百分比轴。有缺组时留空，避免在缺失组上连线。
+    curve = Figure(figsize=(12, 6), constrained_layout=True)
+    FigureCanvasAgg(curve)
+    curve.suptitle(f"{encoding} — Recall by number of defect types", fontsize=16)
+    curve.supxlabel("True defect types per wafer (K)")
+    curve.supylabel("Recall (%)")
+    axis_counts = range(counts[0], counts[-1] + 1)
+    lower = min(0, np.nanmin(means - deviations)) - 4
+    upper = max(100, np.nanmax(means + deviations)) + 4
+    axes = curve.subplots(2, 4, sharex=True, sharey=True)
+    for axis, defects, values, spreads in zip(axes.flat, classes, means, deviations, strict=True):
+        axis.set_title(defects[0]["defect"], loc="left", fontweight="bold")
+        axis.set_xticks(axis_counts)
+        axis.set_xlim(counts[0] - 0.3, counts[-1] + 0.3)
+        axis.set_yticks((0, 25, 50, 75, 100))
+        axis.set_ylim(lower, upper)
+        axis.grid(axis="y", color="#d7e1ea", linewidth=0.7)
+        axis.set_axisbelow(True)
+        axis.spines["top"].set_visible(False)
+        axis.spines["right"].set_visible(False)
+        if np.isfinite(values).any():
+            value_at = dict(zip(counts, values, strict=True))
+            spread_at = dict(zip(counts, spreads, strict=True))
+            axis.errorbar(
+                axis_counts, [value_at.get(count, np.nan) for count in axis_counts],
+                yerr=[spread_at.get(count, np.nan) for count in axis_counts],
+                color="#17658c", marker="o", capsize=3, linewidth=1.6,
+            )
+        else:
+            axis.text(0.5, 0.5, "No positives", transform=axis.transAxes, ha="center", color="#53657a")
+
+    heatmap = Figure(figsize=(max(6.6, 2.6 + 1.12 * len(counts)), 6), constrained_layout=True)
+    FigureCanvasAgg(heatmap)
+    heatmap.suptitle(f"{encoding} — Mean recall and support", fontsize=16)
+    axis = heatmap.subplots()
+    colors = colormaps["viridis"].copy()
+    colors.set_bad("#e9edf2")
+    grid = axis.imshow(np.ma.masked_invalid(means), cmap=colors, vmin=0, vmax=100,
+                       aspect="auto", interpolation="nearest")
+    axis.set_xticks(range(len(counts)), labels=[f"K = {count}" for count in counts])
+    axis.set_yticks(range(len(classes)), labels=[defects[0]["defect"] for defects in classes])
+    axis.set_xlabel("True defect types per wafer")
+    axis.set_ylabel("Defect category")
+    for row, defects in enumerate(classes):
+        for column, item in enumerate(defects):
+            support = item["support"]
+            value = means[row, column]
+            label = f"{value:.1f}%\nn={support:,}" if support else "N/A\nn=0"
+            text_color = "#172836" if not support or value >= 60 else "white"
+            axis.text(column, row, label, ha="center", va="center", color=text_color, fontsize=9)
+    heatmap.colorbar(grid, ax=axis, label="Mean recall (%)")
+
+    figures = {"recall_trends": "rq2_recall_trends.png", "recall_heatmap": "rq2_recall_heatmap.png"}
+    curve.savefig(directory / figures["recall_trends"], dpi=180)
+    heatmap.savefig(directory / figures["recall_heatmap"], dpi=180)
+    return figures
+
+
 def make_report(summary):
     headers = ["真实缺陷数", "组内晶圆数", "缺陷", "正例数"]
     headers += [f"种子 {seed}" for seed in summary["seeds"]]
@@ -151,6 +270,15 @@ def make_report(summary):
     ]
     average = format_rate(normal["mean"])
     deviation = format_std(normal["sample_std"])
+    figures = summary.get("figures", {})
+    plots = []
+    if figures:
+        plots = [
+            "### 召回率趋势与热力图",
+            "折线图的误差线表示三组种子的样本标准差。热力图标注召回率均值及正例数。",
+            f"![逐类召回率趋势]({figures['recall_trends']})",
+            f"![逐类召回率热力图]({figures['recall_heatmap']})",
+        ]
     return "\n\n".join((
         "# RQ2 缺陷共存分析",
         f"- 检查点目录 `{summary['run_dir']}`\n"
@@ -158,8 +286,9 @@ def make_report(summary):
         f"- 测试晶圆数 **{summary['test_samples']:,}**，输入通道数 **{summary['input_channels']}**，"
         f"预测概率阈值 **{summary['probability_threshold']:g}**。",
         "## 按真实缺陷数分组的逐类召回率",
-        "用真实标签中的缺陷类型数分组。各列以组内该类别的正例数为分母，"
-        "正例数为零时显示 N/A。各随机种子使用同一测试切分。",
+        *recall_tables(summary["groups"]),
+        *plots,
+        "### 逐种子明细",
         markdown_table(headers, rows),
         "## 正常晶圆误报",
         "真实标签全为零的晶圆中，预测出至少一种缺陷的晶圆计为误报。",
@@ -169,10 +298,12 @@ def make_report(summary):
 
 
 def save_results(summary, run_dir):
-    ANALYSE_DIR.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=ANALYSE_DIR, prefix=".rq2_") as directory:
+    output_root = ANALYSE_DIR / ENCODING_DIRS[summary["input_channels"]]
+    output_root.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output_root, prefix=".rq2_") as directory:
         pending = Path(directory)
-        output = ANALYSE_DIR / f"{run_dir.name}_{pending.name[1:]}"
+        output = output_root / f"{run_dir.name}_{pending.name[1:]}"
+        summary = {**summary, "figures": save_figures(summary, pending)}
         (pending / "rq2_summary.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8",
         )
@@ -231,7 +362,7 @@ def analyse(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog="已安装 Matplotlib 时同时生成 PNG 折线图和热力图。")
     parser.add_argument("--run-dir", type=Path, help="含三份检查点的训练运行目录。默认使用最近完成的单通道运行")
     parser.add_argument("--tensors", type=Path, help="训练时使用的 Tensor 文件。默认读取检查点记录的路径")
     parser.add_argument("--batch-size", type=int, help="推理批大小。默认使用训练批大小")
