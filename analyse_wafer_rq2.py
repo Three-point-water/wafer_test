@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import re
 from pathlib import Path
 from statistics import fmean, stdev
@@ -16,13 +17,14 @@ from train_wafer_deformable_cnn_multi_seed import DATA_DIR, DEFECT_NAMES, WaferD
 TRAIN_RUNS = DATA_DIR / "wafer_deformable_cnn_multi_seed"
 ANALYSE_DIR = Path(__file__).resolve().parent / "analyse"
 ENCODING_DIRS = {1: "single_channel", 3: "three_channel_one_hot"}
+FIGURE_FILES = {"recall_trends": "rq2_recall_trends.png", "recall_heatmap": "rq2_recall_heatmap.png"}
 
 
-def locate_run(run_dir):
+def locate_run(run_dir, *, training_dir=TRAIN_RUNS):
     if run_dir is None:
-        summaries = list(TRAIN_RUNS.glob("run_*/summary.json"))
+        summaries = list(training_dir.glob("run_*/summary.json"))
         if not summaries:
-            raise FileNotFoundError(f"在 {TRAIN_RUNS} 中未找到完成的三种子运行。请通过 --run-dir 指定检查点目录。")
+            raise FileNotFoundError(f"在 {training_dir} 中未找到完成的三种子运行。请通过 --run-dir 指定检查点目录。")
         latest = max(summaries, key=lambda path: path.stat().st_mtime_ns)
         run_dir = latest.parent
     if not run_dir.is_dir():
@@ -244,10 +246,9 @@ def save_figures(summary, directory):
             axis.text(column, row, label, ha="center", va="center", color=text_color, fontsize=9)
     heatmap.colorbar(grid, ax=axis, label="Mean recall (%)")
 
-    figures = {"recall_trends": "rq2_recall_trends.png", "recall_heatmap": "rq2_recall_heatmap.png"}
-    curve.savefig(directory / figures["recall_trends"], dpi=180)
-    heatmap.savefig(directory / figures["recall_heatmap"], dpi=180)
-    return figures
+    curve.savefig(directory / FIGURE_FILES["recall_trends"], dpi=180)
+    heatmap.savefig(directory / FIGURE_FILES["recall_heatmap"], dpi=180)
+    return FIGURE_FILES
 
 
 def make_report(summary):
@@ -297,24 +298,49 @@ def make_report(summary):
     )) + "\n"
 
 
-def save_results(summary, run_dir):
-    output_root = ANALYSE_DIR / ENCODING_DIRS[summary["input_channels"]]
+def save_results(summary):
+    encoding = ENCODING_DIRS[summary["input_channels"]]
+    output_root = ANALYSE_DIR / encoding
     output_root.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output_root, prefix=".rq2_") as directory:
         pending = Path(directory)
-        output = output_root / f"{run_dir.name}_{pending.name[1:]}"
         summary = {**summary, "figures": save_figures(summary, pending)}
         (pending / "rq2_summary.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8",
         )
         (pending / "rq2_report.md").write_text(make_report(summary), encoding="utf-8")
-        pending.rename(output)
-    return output
+
+        # 生成完全部产物后再更新固定目录，并避免并行运行交错写入。
+        with (ANALYSE_DIR / f".rq2_{encoding}.lock").open("a+b") as lock:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX)
+
+            filenames = (*FIGURE_FILES.values(), "rq2_report.md", "rq2_summary.json")
+            for name in filenames:
+                if (output_root / name).is_dir():
+                    raise IsADirectoryError(f"结果文件路径已是目录。{output_root / name}")
+            for name in filenames:
+                staged = pending / name
+                destination = output_root / name
+                if staged.is_file():
+                    staged.replace(destination)
+                else:
+                    destination.unlink(missing_ok=True)
+    return output_root
 
 
-def analyse(args):
-    run_dir = locate_run(args.run_dir)
+def analyse(args, *, training_dir=TRAIN_RUNS, expected_channels=None):
+    run_dir = locate_run(args.run_dir, training_dir=training_dir)
     checkpoints = load_checkpoints(run_dir)
+    input_channels = checkpoints[0][2]
+    if expected_channels is not None and input_channels != expected_channels:
+        raise ValueError(f"此入口需要 {expected_channels} 通道的模型检查点。当前检查点使用 {input_channels} 通道。")
     config = checkpoints[0][3]["config"]
     tensors = (args.tensors or Path(config["tensors"])).resolve()
     if not tensors.is_file():
@@ -335,9 +361,9 @@ def analyse(args):
     batch_size = args.batch_size or config["batch_size"]
     loader = DataLoader(subset, batch_size=batch_size, shuffle=False, pin_memory=device.type == "cuda")
     predictions, runs = [], []
-    for seed, path, channels, checkpoint in checkpoints:
+    for seed, path, _, checkpoint in checkpoints:
         print(f"在测试集上评估种子 {seed} 的最佳检查点 {path.name}", flush=True)
-        model = WaferDeformableCNN(input_channels=channels).to(device)
+        model = WaferDeformableCNN(input_channels=input_channels).to(device)
         model.load_state_dict(checkpoint["model_state_dict"])
         predictions.append(count_by_defect_number(model, loader, device))
         runs.append({"seed": seed, "checkpoint": path.name, "best_epoch": checkpoint["best_epoch"]})
@@ -350,20 +376,21 @@ def analyse(args):
         "tensors": str(tensors),
         "split": "test",
         "test_samples": len(subset),
-        "input_channels": checkpoints[0][2],
+        "input_channels": input_channels,
         "probability_threshold": 0.5,
         "seeds": seeds,
         "runs": runs,
         "groups": groups,
         "normal_false_alarms": normal,
     }
-    output = save_results(summary, run_dir)
+    output = save_results(summary)
     print(f"RQ2 分析结果 = {output}")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, epilog="已安装 Matplotlib 时同时生成 PNG 折线图和热力图。")
-    parser.add_argument("--run-dir", type=Path, help="含三份检查点的训练运行目录。默认使用最近完成的单通道运行")
+def main(*, training_dir=TRAIN_RUNS, expected_channels=None, description=__doc__):
+    parser = argparse.ArgumentParser(description=description, epilog="已安装 Matplotlib 时同时生成 PNG 折线图和热力图。")
+    parser.add_argument("--run-dir", type=Path,
+                        help=f"含三份检查点的训练运行目录。默认使用 {training_dir} 中最近完成的运行")
     parser.add_argument("--tensors", type=Path, help="训练时使用的 Tensor 文件。默认读取检查点记录的路径")
     parser.add_argument("--batch-size", type=int, help="推理批大小。默认使用训练批大小")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto", help="评估设备。默认优先使用 CUDA")
@@ -371,7 +398,7 @@ def main():
     if args.batch_size is not None and args.batch_size < 1:
         parser.error("--batch-size 必须为正整数。")
     try:
-        analyse(args)
+        analyse(args, training_dir=training_dir, expected_channels=expected_channels)
     except (OSError, ValueError, KeyError, RuntimeError) as error:
         parser.exit(1, f"分析失败。{error}\n")
 

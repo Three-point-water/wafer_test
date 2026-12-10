@@ -1,8 +1,8 @@
 # MixedWM38 晶圆缺陷识别项目交接文档
 
-核对日期 2026-12-07，源码基线 `377ccca`
+核对日期 2026-12-09，源码基线 `4af9a16`
 
-项目使用 PyTorch 对 MixedWM38 晶圆图做多标签分类，预测 C2 到 C9 的 8 类基本缺陷。本地已有清洗数据、固定切分、近重复筛查报告和两份历史单次训练检查点。根目录提供单通道与三通道独热的三种子训练入口。 [本地新版提案](<proposal/Project Proposal.pdf>) · [项目仓库](https://github.com/Three-point-water/wafer_test) · [数据集说明](reference/WaferMap/README.md)
+项目使用 PyTorch 对 MixedWM38 晶圆图做多标签分类，预测 C2 到 C9 的 8 类基本缺陷。根目录提供单通道与三通道独热的三种子训练入口，以及复用三种子权重的 RQ2 分析入口。本地有清洗数据、固定切分、近重复筛查报告和两份历史单种子检查点。完整的三种子训练产物待归档，正式 RQ2 报告待生成。 [本地提案](<proposal/Project Proposal.pdf>) · [项目仓库](https://github.com/Three-point-water/wafer_test) · [数据集说明](reference/WaferMap/README.md)
 
 ## 研究问题与当前进度
 
@@ -14,7 +14,11 @@
 
 ### RQ2 缺陷共存
 
-提案要求按测试图的**真实缺陷类型数**分组，报告每组内每一缺陷类别的召回率和正例数，并统计正常晶圆的误报。现有 `evaluate` 输出整个测试集的逐类召回率、F1 和正例数，以及总体宏平均 F1 和 8 位标签完全匹配率。分组指标和正常晶圆误报统计待实现。 [当前评估](train_wafer_deformable_cnn_multi_seed.py)
+两个 RQ2 分析入口共用同一套分组评估。分析读取一次训练的三份最佳权重，以同一份 Tensor 内的固定 `test` 切分和 `0.5` 概率阈值逐种子推理。`K` 是每张晶圆的 8 位真实标签中为 `1` 的位数。对每个有样本的 `K≥1` 分组，逐类召回率为该组该类的真阳性数除以该组该类的正例数。分母为零时记录为 `N/A`。 [单通道分析入口](analyse_wafer_rq2.py) · [三通道独热分析入口](analyse_wafer_rq2_one_hot.py)
+
+正常晶圆为 `K=0`，预测出至少一类缺陷的晶圆计为一次误报。召回率和正常晶圆误报率都逐种子计算，再报告三种子均值及样本标准差。报告还给出各混合组均值减去单缺陷组均值的差，单位为百分点，解读时结合各类各组的正例数和缺陷组合。训练入口的 `evaluate` 仍提供整个测试集的宏平均 F1、8 位标签完全匹配率及逐类指标。 [训练评估](train_wafer_deformable_cnn_multi_seed.py)
+
+当前测试集的 `K=0` 到 `K=4` 分别有 **100、689、1,300、1,200、400** 张。C7 近全片缺陷和 C9 随机缺陷的正例均在 `K=1`，分别有 `14` 和 `75` 条，混合组里这两类会显示 `N/A`。这些计数来自测试标签。正式召回率和误报率待取得三种子权重后生成。 [清洗数据](data/Wafer_Map_Datasets_cleaned.npz) · [切分索引](data/splits.npz)
 
 ### RQ3 低标注自监督预训练
 
@@ -24,7 +28,7 @@
 
 ### 共同的评估要求
 
-用概率阈值 `0.5` 计算验证宏平均 F1 并进行早停。固定设置后，以同一阈值在留出的测试集上完成受控比较。提案要求用至少三组配对种子报告宏平均 F1 和完全匹配率的均值及标准差。当前三种子入口支持保存逐种子指标和均值，标准差待补齐。
+用概率阈值 `0.5` 计算验证宏平均 F1 并进行早停。固定设置后，以同一阈值在留出的测试集上完成受控比较。提案要求用至少三组配对种子报告宏平均 F1 和完全匹配率的均值及标准差。当前训练汇总保存逐种子指标和均值，整体指标的跨种子标准差待补齐。RQ2 报告已计算分组逐类召回率和正常晶圆误报率的样本标准差。
 
 用于独立推理的阈值将在验证集选定。最终交付仍包括可复现的运行配置、权重、实验报告和能对原始晶圆图输出 8 个分数及预测标签的推理脚本。
 
@@ -46,6 +50,8 @@
 | [preprocess_wafer_dataset.py](preprocess_wafer_dataset.py) | 一键检查、审计和清洗原始数据，再编码 Tensor 并生成 80/10/10 分层切分。 |
 | [train_wafer_deformable_cnn_multi_seed.py](train_wafer_deformable_cnn_multi_seed.py) | 定义可变形模型和两种编码共用的训练流程。直接运行时用单通道输入，保存逐种子检查点并汇总测试指标。 |
 | [train_wafer_deformable_cnn_multi_seed_one_hot.py](train_wafer_deformable_cnn_multi_seed_one_hot.py) | 调用共用训练流程，将三通道独热 Tensor 直接送入首层并使用独立输出目录。 |
+| [analyse_wafer_rq2.py](analyse_wafer_rq2.py) | 提供共用的 RQ2 分析流程，直接运行时默认读取最近完成的单通道训练。 |
+| [analyse_wafer_rq2_one_hot.py](analyse_wafer_rq2_one_hot.py) | 三通道独热 RQ2 入口，默认读取最近完成的三通道训练，检查权重的输入通道数并调用共用分析流程。 |
 
 ### `others/` 辅助脚本
 
@@ -80,7 +86,8 @@
 | [splits.npz](data/splits.npz) | `train`、`val`、`test` 三组切分索引，用于数据复审和近重复筛查。 |
 | [near_duplicates.json](data/near_duplicates.json) 和 `data/near_duplicate_review/` | 记录候选对的原始行号、清洗后行号、差异率、IoU、平移量，并保存 6 张复核图。 |
 | [baseline_cnn.pt](data/baseline_cnn.pt) 与 [wafer_deformable_cnn.pt](data/wafer_deformable_cnn.pt) | 本地已有的两份历史单次检查点，包含最佳权重、轮次、训练与验证历史、测试指标和运行配置。 |
-| `data/wafer_deformable_cnn_multi_seed/run_*` 与 `data/wafer_deformable_cnn_multi_seed_one_hot/run_*` | 三种子入口创建的独立运行目录，完成后各含三个 `seed_<种子>.pt` 和一个 `summary.json`。 |
+| `data/wafer_deformable_cnn_multi_seed/run_*` 与 `data/wafer_deformable_cnn_multi_seed_one_hot/run_*` | 三种子入口创建的独立运行目录，完成后各含三个 `seed_<种子>.pt` 和一个 `summary.json`。本地待归档。 |
+| `analyse/single_channel/` 与 `analyse/three_channel_one_hot/` | 两种编码都将 `rq2_report.md`、`rq2_summary.json` 及可选 PNG 直接写入对应目录，每次成功运行覆盖同名结果。本地待生成正式结果。 |
 
 训练读取 `wafer_tensors.pt` 内的切分，清洗后复审和近重复筛查读取 `splits.npz`，两份索引已核对一致。索引使用从 0 开始的清洗后行号，`original_indices` 将其映射回原始数据。向原始审计传入 `--split-indices` 时应使用原始行号。重做切分后配套使用同一次生成的两份文件。
 
@@ -95,11 +102,11 @@
 | 单种子 Val loss 入口 | 单通道 | 10 | 200 | 32 | Nesterov SGD，`0.0003` | 验证损失早停或轮数上限 |
 | 两个三种子入口 | 单通道或三通道独热 | 10、20、30 | 每组 200 | 32 | Nesterov SGD，`0.0003` | 验证宏平均 F1 早停或轮数上限 |
 
-训练种子控制模型初始化和训练样本打乱，预处理的切分种子单独设定。可变形模型默认动量为 `0.9`，学习率按 `初始学习率 / (1 + 1e-6 × step)` 随参数更新步数衰减。
+预处理种子 `10` 固定各标签组合内的样本分配和最终的子集行顺序。两种编码的三种子训练都读取该切分，训练种子各自控制模型初始化和训练样本打乱。可变形模型默认动量为 `0.9`，学习率按 `初始学习率 / (1 + 1e-6 × step)` 随参数更新步数衰减。
 
 各入口输出 8 维 logits，使用 `BCEWithLogitsLoss`，评估时等价于以 `0.5` 为 Sigmoid 概率阈值。最佳权重按验证宏平均 F1 选择，并列时取验证损失更低的一轮。训练结束后恢复最佳权重，再评估测试集。
 
-早停默认 `--patience 10 --min-delta 0.0001`。参考值取最近一次达到改善要求的指标值。验证宏平均 F1 上升超过 `min_delta` 时重置计数，Val loss 入口用验证损失下降超过 `min_delta` 重置计数。三种子入口启动时打印连续未改善轮数上限。早停检查点中的 `early_stopping` 保存指标名、参数、实际轮数及触发状态。
+早停默认 `--patience 10 --min-delta 0.0001`。参考值取最近一次达到改善要求的指标值。验证宏平均 F1 上升超过 `min_delta` 时重置计数，Val loss 入口用验证损失下降超过 `min_delta` 重置计数。三种子入口每组启动时打印设备、训练种子、轮数上限、批大小、各集合样本数、初始学习率和连续未改善轮数上限。早停检查点中的 `early_stopping` 保存指标名、参数、实际轮数及触发状态。
 
 ## 已保存的模型结果
 
@@ -119,11 +126,14 @@
 
 C4 和 C7 在测试集分别有 1,200 和 14 条正例。读取检查点可用 `torch.load(..., map_location="cpu", weights_only=True)`，再创建对应模型并加载 `model_state_dict`。读取三种子权重时，通过保存的 `config.input_channels` 实例化相应的模型输入。 [基线检查点](data/baseline_cnn.pt) · [单通道可变形检查点](data/wafer_deformable_cnn.pt)
 
+本次使用相同测试切分在 macOS CPU 上重算。BaselineCNN 的宏平均 F1 和完全匹配率与表中记录一致。历史单通道可变形检查点重算得到宏平均 F1 `0.94686`、完全匹配率 `88.18%`，完全匹配计数比历史 CUDA 记录多 1 张，C8 召回的真阳性计数也多 1 张。
+
 ## 路径和运行环境
 
 - 历史训练环境为 Windows、Python `3.10.21`、NumPy `2.2.6`、PyTorch `2.14.0+cu126` 和 Pillow `12.3.0`，设备为 RTX 2050。`--device auto` 优先使用 CUDA，也可指定 `--device cpu`。
 - 近重复筛查使用 NumPy 2.0 或更高版本。复核图使用 Pillow，默认微软雅黑，可以通过 `--font` 指定本机支持中文的字体。复用旧 `near_duplicates.json` 时用 `--dataset` 指向本机数据文件，因为报告记录生成时的绝对路径。
-- `data/`、`reference/archive/`、`reference/WaferMap/` 和 `proposal/` 是 Git 忽略的本地目录。新克隆后将下载的原始 NPZ 放入 `reference/archive/`。默认数据和输出路径相对项目目录解析，显式相对路径按终端当前目录解析。 [Git 忽略规则](.gitignore) · [数据准备](README.md#准备数据)
+- RQ2 使用 Python 3.10 或更高版本及 PyTorch。绘图依赖 Matplotlib，可以在训练环境中用 `python -m pip install matplotlib` 安装。缺少绘图组件时，脚本仍保存 Markdown 表格和 JSON。 [环境配置](requirements.txt)
+- `data/`、`analyse/`、`reference/archive/`、`reference/WaferMap/` 和 `proposal/` 是 Git 忽略的本地目录。新克隆后将下载的原始 NPZ 放入 `reference/archive/`。默认数据和输出路径相对项目目录解析，显式相对路径按终端当前目录解析。 [Git 忽略规则](.gitignore) · [数据准备](README.md#准备数据)
 
 ## 运行与复现
 
@@ -152,6 +162,28 @@ python train_wafer_deformable_cnn_multi_seed.py --seeds 10 20 30
 python train_wafer_deformable_cnn_multi_seed_one_hot.py --seeds 10 20 30
 ```
 
+### 复用三种子权重运行 RQ2
+
+训练完成后，保留该次运行的三份 `seed_<种子>.pt`、`summary.json` 和训练所用的 Tensor。前两条命令按 `summary.json` 的修改时间选择各自训练目录中最近完成的运行。后两条显式指定训练目录，适合固定某次运行或从其他机器复制训练产物。用实际目录名替换 `run_example`。检查点记录的数据路径已迁移时，通过 `--tensors` 指向同一份 Tensor。还可用 `--batch-size` 覆盖推理批大小，或用 `--device cpu` 指定 CPU。
+
+```powershell
+python analyse_wafer_rq2.py
+python analyse_wafer_rq2_one_hot.py
+python analyse_wafer_rq2.py --run-dir data/wafer_deformable_cnn_multi_seed/run_example --tensors data/wafer_tensors.pt
+python analyse_wafer_rq2_one_hot.py --run-dir data/wafer_deformable_cnn_multi_seed_one_hot/run_example --tensors data/wafer_tensors.pt
+```
+
+脚本检查三份权重的文件名与种子、阈值、输入通道和已记录的数据路径，并将当前测试集的各类正例总数与检查点逐一核对。正例总数相同的切分可能包含不同样本，迁移运行时应随权重保留原 Tensor。单通道直接更新 `analyse/single_channel/`，三通道直接更新 `analyse/three_channel_one_hot/`。本次未生成 PNG 时会清理对应目录中上次遗留的两张图。
+
+| 输出文件 | 内容 |
+| --- | --- |
+| `rq2_report.md` | 逐类召回率对照、相对 `K=1` 的百分点变化、逐种子明细和正常晶圆误报表。 |
+| `rq2_summary.json` | 数据和检查点路径、输入通道、阈值、种子、最佳轮次、每组样本数和正例数、真阳性及正常晶圆误报计数，并记录均值和样本标准差。 |
+| `rq2_recall_trends.png` | 各类召回率随 `K` 的变化，误差线为三种子样本标准差。 |
+| `rq2_recall_heatmap.png` | 各类各组的召回率均值和正例数，零正例单元格标记为 `N/A`。 |
+
+### 复跑历史单种子配置
+
 按历史配置复跑旧结果时，显式使用对应的轮数和学习率，并另存检查点。可变形入口设置 `--patience 50` 以跑满 50 轮。
 
 ```powershell
@@ -161,4 +193,6 @@ python others/train_wafer_deformable_cnn.py --epochs 50 --batch-size 32 --learni
 
 ## 本次核对记录
 
-核对并通过语法检查的源码共 17 个 Python 文件，其中 14 个为项目脚本，3 个为上游参考。复跑了原始与清洗后数据审计、近重复筛查及复核图生成，复现了 6 对候选。逐批核对了 Tensor 中的像素、标签、原始行号和切分索引。当前 macOS 环境缺少 PyTorch，六个训练入口及默认参数使用模拟依赖验证，模型指标从已有检查点读取。
+核对并通过语法检查的源码共 18 个 Python 文件，其中 15 个为项目脚本，3 个为 WaferMap 上游参考。一键和分步预处理生成的像素编码、标签、原始行号和切分索引均与本地数据一致。复跑原始与清洗后数据审计、近重复筛查和复核图生成，复现了 6 对候选。
+
+在临时 macOS 环境用 PyTorch `2.8.0` CPU 跑通六个训练入口的小样本测试，核对了早停、权重保存以及两种编码从检查点生成 RQ2 表格、JSON 和 PNG 的流程。缺少 Matplotlib 时的表格和 JSON 输出也通过验证。另在当前测试集复核了两份历史权重。正式三种子训练、CUDA 路径和真实 RQ2 报告待在正式实验环境验证。
